@@ -11,7 +11,11 @@ Istemal:
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import config
 import topics as tq
@@ -78,7 +82,7 @@ def _make(topic: str, keyword: str = "", script_file: str = "") -> Path:
 
 
 def cmd_make(args) -> Path:
-    return _make(args.topic)
+    return _make(args.topic, getattr(args, "keyword", ""), getattr(args, "script", ""))
 
 
 def _next_item():
@@ -101,8 +105,12 @@ def cmd_upload(args):
     from uploader import upload
 
     workdir = Path(args.folder)
-    meta = json.loads((workdir / "meta.json").read_text(encoding="utf-8"))
-    url = upload(workdir / "final.mp4", meta, workdir / "thumbnail.jpg")
+    meta_path = workdir / "meta.json"
+    video_path = workdir / "final.mp4"
+    if not meta_path.exists() or not video_path.exists():
+        raise FileNotFoundError(f"'{workdir}' mein meta.json ya final.mp4 nahi mili.")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    url = upload(video_path, meta, workdir / "thumbnail.jpg")
     print(f"\nUpload ho gayi (private): {url}\nYouTube Studio mein dekh kar public karo.")
 
 
@@ -124,7 +132,11 @@ def main():
     sub.add_parser("topics").set_defaults(fn=cmd_topics)
     sub.add_parser("next").set_defaults(fn=cmd_next)
     sub.add_parser("auto").set_defaults(fn=cmd_auto)
-    m = sub.add_parser("make"); m.add_argument("topic"); m.set_defaults(fn=cmd_make)
+    m = sub.add_parser("make")
+    m.add_argument("topic")
+    m.add_argument("--keyword", default="")
+    m.add_argument("--script", default="")
+    m.set_defaults(fn=cmd_make)
     u = sub.add_parser("upload"); u.add_argument("folder"); u.set_defaults(fn=cmd_upload)
     args = p.parse_args()
     args.fn(args)

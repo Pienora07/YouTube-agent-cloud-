@@ -23,17 +23,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
-      - name: ffmpeg aur packages
+      - name: Install ffmpeg, fonts, and Python packages
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Check environment
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python doctor.py --ci
 
       - name: Video banao
         env:
@@ -53,29 +65,61 @@ jobs:
         run: |
           python - <<'EOF'
           import glob, json, os
-          d = max(glob.glob("output/*/"), key=os.path.getmtime)
-          m = json.load(open(d + "meta.json", encoding="utf-8"))
-          lines = ["# " + m["title"], "", m["description"], "", "**Tags:** " + ", ".join(m.get("tags", [])), "",
-                   "## Upload se pehle khud jodo"]
+          from pathlib import Path
+
+          candidates = [
+              Path(d)
+              for d in glob.glob("output/*/")
+              if (Path(d) / "final.mp4").exists() and (Path(d) / "meta.json").exists()
+          ]
+          if not candidates:
+              print("No video generated (topic queue may be empty). Skipping release.")
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+                  env_f.write("VIDEO_CREATED=false\n")
+              raise SystemExit(0)
+
+          d = max(candidates, key=lambda p: p.stat().st_mtime)
+          with open(d / "meta.json", encoding="utf-8") as mf:
+              m = json.load(mf)
+
+          lines = [
+              "# " + m.get("title", d.name),
+              "",
+              m.get("description", ""),
+              "",
+              "**Tags:** " + ", ".join(m.get("tags", [])),
+              "",
+              "## Upload se pehle khud jodo",
+          ]
           lines += ["- " + t for t in m.get("creator_todo", [])]
-          open("body.md", "w", encoding="utf-8").write("\n".join(lines))
-          open(os.environ["GITHUB_ENV"], "a").write("VIDEO_DIR=" + d + "\n")
+          with open("body.md", "w", encoding="utf-8") as bf:
+              bf.write("\n".join(lines))
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+              env_f.write("VIDEO_CREATED=true\n")
+              env_f.write(f"VIDEO_DIR={d.as_posix().rstrip('/')}/\n")
           EOF
 
       - name: Draft release (sirf tumhe nazar aati hai)
+        if: env.VIDEO_CREATED == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: video-${{ github.run_number }}
+          tag_name: video-${{ github.run_number }}-${{ github.run_attempt }}
           name: Video ${{ github.run_number }}
           body_path: body.md
           draft: true
           files: |
             ${{ env.VIDEO_DIR }}final.mp4
             ${{ env.VIDEO_DIR }}thumbnail.jpg
+            ${{ env.VIDEO_DIR }}meta.json
 
       - name: Topics ki halat save karo
         run: |
           git config user.name "video-bot"
           git config user.email "video-bot@users.noreply.github.com"
           git add topics.json
-          git diff --cached --quiet || (git commit -m "topics update" && git push)
+          if ! git diff --cached --quiet; then
+            git commit -m "topics update"
+            git pull --rebase origin "${{ github.ref_name }}" || true
+            git push
+          fi

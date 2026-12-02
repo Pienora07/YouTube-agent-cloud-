@@ -1,17 +1,26 @@
 """Check karta hai ke sab kuch tayyar hai ya nahi, aur kya theek karna hai.
 Chalao: python doctor.py
 """
+import argparse
 import importlib
 import os
 import shutil
 import sys
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
     pass
+
+parser = argparse.ArgumentParser(add_help=False)
+parser.add_argument("--ci", action="store_true")
+args, _ = parser.parse_known_args()
+IS_CI = args.ci or os.environ.get("CI", "").lower() == "true" or os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
 
 problems = []
 
@@ -36,13 +45,14 @@ print("\nProgram:")
 if shutil.which("ffmpeg"):
     ok("ffmpeg mila")
 else:
-    bad("ffmpeg nahi mila", "https://ffmpeg.org se install karo (Windows: 'winget install ffmpeg')")
+    bad("ffmpeg nahi mila", "https://ffmpeg.org se install karo (Ubuntu: 'sudo apt-get install ffmpeg')")
 
 print("\nPackages:")
 needed = {
     "anthropic": "anthropic",
     "dotenv": "python-dotenv",
     "edge_tts": "edge-tts",
+    "gtts": "gTTS",
     "requests": "requests",
     "numpy": "numpy",
     "PIL": "pillow",
@@ -56,28 +66,39 @@ for mod, pkg in needed.items():
     except ImportError:
         bad(f"{pkg} install nahi", "pip install -r requirements.txt")
 
-print("\nKeys (.env file):")
+print("\nFonts:")
+try:
+    import character
+    f = character.font(24)
+    ok(f"Font tayyar ({getattr(f, 'path', 'default')})")
+except Exception as e:  # noqa: BLE001
+    print(f"  [INFO] Font check skip ({e})")
+
+print("\nKeys (.env / Secrets):")
 if Path(".env").exists():
     ok(".env mil gayi")
+elif IS_CI:
+    ok("CI mode: environment variables / GitHub Secrets istemal ho rahe hain")
 else:
     bad(".env nahi mili", ".env.example ko copy kar ke .env naam do")
 
-if os.environ.get("PEXELS_API_KEY", "").strip() not in ("", "your_key_here"):
+if os.environ.get("PEXELS_API_KEY", "").strip() not in ("", "your_key_here", "your_pexels_api_key_here"):
     ok("PEXELS_API_KEY")
 else:
-    bad("PEXELS_API_KEY khali hai", "https://www.pexels.com/api/ se free key lo aur .env mein daalo")
+    bad("PEXELS_API_KEY khali hai", "https://www.pexels.com/api/ se free key lo aur .env / GitHub Secrets mein daalo")
 
-if os.environ.get("ANTHROPIC_API_KEY", "").strip() not in ("", "your_key_here"):
+if os.environ.get("ANTHROPIC_API_KEY", "").strip() not in ("", "your_key_here", "your_anthropic_api_key_here"):
     ok("ANTHROPIC_API_KEY")
 else:
     print("  [INFO] ANTHROPIC_API_KEY khali hai. Pehle se likhi script wale topics phir bhi chalein ge,"
           "\n         lekin naye topics ki script khud banane ke liye ye key chahiye.")
 
-print("\nUpload (optional, sirf upload ke waqt chahiye):")
-if Path("client_secret.json").exists():
-    ok("client_secret.json mili")
-else:
-    print("  [INFO] client_secret.json nahi mili. Upload se pehle Google Cloud se bana kar rakho (README dekho).")
+if not IS_CI:
+    print("\nUpload (optional, sirf upload ke waqt chahiye):")
+    if Path("client_secret.json").exists():
+        ok("client_secret.json mili")
+    else:
+        print("  [INFO] client_secret.json nahi mili. Upload se pehle Google Cloud se bana kar rakho (README dekho).")
 
 print("\nTopics:")
 try:

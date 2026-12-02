@@ -3,16 +3,51 @@ import json
 from pathlib import Path
 
 import config
-from ideas import _extract_json
+from ideas import _client, _extract_json, _response_text
+
+
+def _validate_script(data: dict, fallback_title: str = "YouTube Video") -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("Script JSON object hona chahiye.")
+    scenes = data.get("scenes")
+    if not isinstance(scenes, list) or not scenes:
+        raise ValueError("Script mein 'scenes' list khali ya ghair-maujood hai.")
+    cleaned_scenes = []
+    for i, sc in enumerate(scenes, 1):
+        if not isinstance(sc, dict):
+            raise ValueError(f"Scene {i} sahi format mein nahi hai.")
+        narration = str(sc.get("narration", "")).strip()
+        if not narration:
+            continue
+        cleaned_scenes.append({
+            "narration": narration,
+            "visual_query": str(sc.get("visual_query", "")).strip() or "person working laptop",
+            "on_screen_text": str(sc.get("on_screen_text", "")).strip(),
+        })
+    if not cleaned_scenes:
+        raise ValueError("Script ke kisi bhi scene mein narration maujood nahi hai.")
+
+    title = str(data.get("title", "")).strip() or fallback_title
+    return {
+        "title": title,
+        "description": str(data.get("description", "")).strip() or title,
+        "tags": [str(t).strip() for t in data.get("tags", []) if str(t).strip()],
+        "thumbnail_text": str(data.get("thumbnail_text", "")).strip() or title[:20],
+        "creator_todo": [str(t).strip() for t in data.get("creator_todo", []) if str(t).strip()],
+        "scenes": cleaned_scenes,
+    }
 
 
 def load_script(path: str) -> dict:
     """Pehle se likhi hui script (JSON) parho, Claude API ke baghair."""
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Script file nahi mili: {path}")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    return _validate_script(data, fallback_title=p.stem)
 
 
 def generate_script(topic: str, keyword: str = "") -> dict:
-    import anthropic
     words = config.TARGET_MINUTES * 120  # Urdu narration ki raftaar thori dheemi
     kw_line = f"Main search keyword: {keyword}" if keyword else ""
     prompt = f"""Tum ek maahir YouTube scriptwriter ho jo Pakistani beginners ke liye likhta hai.
@@ -56,10 +91,10 @@ Sirf ye JSON wapis karo:
   "scenes": [{{"narration": "...", "visual_query": "...", "on_screen_text": "..."}}]
 }}"""
 
-    client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
-    resp = client.messages.create(
+    resp = _client().messages.create(
         model=config.CLAUDE_MODEL,
         max_tokens=8000,
         messages=[{"role": "user", "content": prompt}],
     )
-    return _extract_json(resp.content[0].text)
+    data = _extract_json(_response_text(resp))
+    return _validate_script(data, fallback_title=topic[:70])

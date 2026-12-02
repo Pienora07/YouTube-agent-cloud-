@@ -44,6 +44,8 @@ def _envelope(audio_path: Path, fps: int):
             sr = w.getframerate()
             raw = w.readframes(w.getnframes())
     x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if len(x) == 0 or sr <= 0:
+        return np.zeros(max(1, fps), dtype=np.float32), 1.0
     dur = len(x) / sr
     n = max(1, int(math.ceil(dur * fps)))
     spf = sr / fps
@@ -89,7 +91,10 @@ def _panel_frames(clip_path, pw, ph, fps, n):
                 return
             yield Image.frombuffer("RGB", (pw, ph), buf, "raw", "RGB", 0, 1)
     finally:
-        proc.kill()
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.poll() is None:
+            proc.kill()
         proc.wait()
 
 
@@ -101,12 +106,17 @@ def _ease_in(t):
     return t ** 3
 
 
-def _label_image(text, h):
-    f = character.font(int(h * 0.043))
+def _label_image(text, h, max_w=None):
     tmp = ImageDraw.Draw(Image.new("RGB", (10, 10)))
-    bb = tmp.textbbox((0, 0), text, font=f)
-    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    font_size = max(14, int(h * 0.043))
     padx, pady = int(h * 0.03), int(h * 0.014)
+    while font_size > 12:
+        f = character.font(font_size)
+        bb = tmp.textbbox((0, 0), text, font=f)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        if max_w is None or tw + 2 * padx <= max_w:
+            break
+        font_size -= 2
     img = Image.new("RGBA", (tw + 2 * padx, th + 2 * pady + 6), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle([0, 0, img.width - 1, img.height - 1], radius=img.height // 2, fill=(10, 14, 28, 225))
@@ -148,71 +158,74 @@ def _render_scene(idx, scene, clip_path, audio_path, seg_path):
     ImageDraw.Draw(shadow).rounded_rectangle([SH, SH, SH + tw, SH + th], radius=radius, fill=(0, 0, 0, 120))
     shadow = shadow.filter(ImageFilter.GaussianBlur(SH / 2))
 
-    label = _label_image(scene["on_screen_text"], H) if scene.get("on_screen_text") else None
+    label = _label_image(scene["on_screen_text"], H, max_w=tw) if scene.get("on_screen_text") else None
 
     frames = _panel_frames(clip_path, pw, ph, fps, n)
     last = Image.new("RGB", (pw, ph), (30, 30, 40))
 
-    log = tempfile.TemporaryFile()
-    cmd = ["ffmpeg", "-y", "-loglevel", "error",
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", "-",
-           "-i", str(audio_path), "-filter_complex", "[1:a]apad[a]",
-           "-map", "0:v", "-map", "[a]",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-           "-t", f"{n / fps:.3f}", str(seg_path)]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log)
+    with tempfile.TemporaryFile() as log:
+        cmd = ["ffmpeg", "-y", "-loglevel", "error",
+               "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", "-",
+               "-i", str(audio_path), "-filter_complex", "[1:a]apad[a]",
+               "-map", "0:v", "-map", "[a]",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+               "-t", f"{n / fps:.3f}", str(seg_path)]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log)
 
-    off_x = W + SH if not char_on_left else -(tw + SH)   # panel kis taraf se aaye
-    blink_period = int(fps * 3.7)
-    try:
-        for f in range(n):
-            t = f / fps
-            fr = next(frames, None)
-            if fr is not None:
-                last = fr
-            base = bg.copy()
-
-            # panel andar aaye, aakhir mein bahar jaye
-            if t < SLIDE_IN:
-                k = _ease_out(t / SLIDE_IN)
-            elif t > (n / fps) - SLIDE_OUT:
-                k = 1 - _ease_in(min(1, (t - ((n / fps) - SLIDE_OUT)) / SLIDE_OUT))
-            else:
-                k = 1.0
-            x = int(off_x + (px - off_x) * k)
-
-            card = border.copy()
-            card.paste(last, (B, B), mask)
-            base.paste(shadow, (x - SH, py - SH + int(H * 0.012)), shadow)
-            base.paste(card, (x, py), card)
-            if label is not None:
-                base.paste(label, (x + (tw - label.width) // 2, py + th + int(H * 0.025)), label)
-
-            # character
-            level = int(round(float(env[f]) * 5)) if f < len(env) else 0
-            blink = (f % blink_period) in range(0, 4)
-            img = character.render(level, blink, char_h)
-            bob = int(math.sin(2 * math.pi * t * 0.8) * H * 0.006 + (level / 5) * H * 0.006)
-            base.paste(img, (cx, cy + bob), img)
-
-            proc.stdin.write(base.tobytes())
-    except BrokenPipeError:
-        pass
-    finally:
+        off_x = W + SH if not char_on_left else -(tw + SH)   # panel kis taraf se aaye
+        blink_period = int(fps * 3.7)
         try:
-            proc.stdin.close()
-        except Exception:  # noqa: BLE001
+            for f in range(n):
+                t = f / fps
+                fr = next(frames, None)
+                if fr is not None:
+                    last = fr
+                base = bg.copy()
+
+                # panel andar aaye, aakhir mein bahar jaye
+                if t < SLIDE_IN:
+                    k = _ease_out(t / SLIDE_IN)
+                elif t > (n / fps) - SLIDE_OUT:
+                    k = 1 - _ease_in(min(1, (t - ((n / fps) - SLIDE_OUT)) / SLIDE_OUT))
+                else:
+                    k = 1.0
+                x = int(off_x + (px - off_x) * k)
+
+                card = border.copy()
+                card.paste(last, (B, B), mask)
+                base.paste(shadow, (x - SH, py - SH + int(H * 0.012)), shadow)
+                base.paste(card, (x, py), card)
+                if label is not None:
+                    base.paste(label, (x + (tw - label.width) // 2, py + th + int(H * 0.025)), label)
+
+                # character
+                level = int(round(float(env[f]) * 5)) if f < len(env) else 0
+                blink = (f % blink_period) in range(0, 4)
+                img = character.render(level, blink, char_h)
+                bob = int(math.sin(2 * math.pi * t * 0.8) * H * 0.006 + (level / 5) * H * 0.006)
+                base.paste(img, (cx, cy + bob), img)
+
+                proc.stdin.write(base.tobytes())
+        except BrokenPipeError:
             pass
-        proc.wait()
-        frames.close()
-    if proc.returncode != 0:
-        log.seek(0)
-        raise RuntimeError(f"ffmpeg nakam: {log.read().decode(errors='ignore')[-500:]}")
-    log.close()
+        finally:
+            try:
+                proc.stdin.close()
+            except Exception:  # noqa: BLE001
+                pass
+            proc.wait()
+            frames.close()
+        if proc.returncode != 0:
+            log.seek(0)
+            raise RuntimeError(f"ffmpeg nakam: {log.read().decode(errors='ignore')[-500:]}")
 
 
 def build_video(scenes, clip_paths, audio_paths, out_path: Path, workdir: Path) -> Path:
+    if not scenes:
+        raise ValueError("Scenes khali hain, video nahi ban sakti.")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     seg_dir = Path(workdir) / "segments"
     seg_dir.mkdir(parents=True, exist_ok=True)
     segs = []
@@ -224,7 +237,8 @@ def build_video(scenes, clip_paths, audio_paths, out_path: Path, workdir: Path) 
         print(f"  scene {i + 1}/{total} tayyar")
 
     lst = seg_dir / "list.txt"
-    lst.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in segs), encoding="utf-8")
+    entries = "".join(f"file '{p.name.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for p in segs)
+    lst.write_text(entries, encoding="utf-8")
     _run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
           "-i", str(lst), "-c", "copy", "-movflags", "+faststart", str(out_path)])
     return out_path

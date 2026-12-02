@@ -20,9 +20,13 @@ def _service():
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
         else:
+            if not CLIENT_SECRET.exists():
+                raise FileNotFoundError(
+                    "client_secret.json nahi mili. Google Cloud Console se OAuth Desktop Client download karo."
+                )
             flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_SECRET), SCOPES)
             creds = flow.run_local_server(port=0)
-        TOKEN.write_text(creds.to_json())
+        TOKEN.write_text(creds.to_json(), encoding="utf-8")
     return build("youtube", "v3", credentials=creds)
 
 

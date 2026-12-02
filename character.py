@@ -27,6 +27,8 @@ _FONT_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
 ]
 
 
@@ -119,4 +121,5 @@ def render(level: int, blink: bool, height: int) -> Image.Image:
     level = max(0, min(5, int(level)))
     big = _draw(level / 5.0, bool(blink))
     width = int(BASE_W * height / BASE_H)
-    return big.resize((width, height), Image.LANCZOS)
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    return big.resize((width, height), resample)
