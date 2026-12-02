@@ -1,0 +1,81 @@
+name: Video Banao
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Topic likho (khali chhoro to queue ka agla topic banega)"
+        required: false
+        default: ""
+  schedule:
+    # Pakistan ke waqt ke mutabiq Somwar, Budh, Jumma subah 9 baje (UTC mein 4 baje)
+    - cron: "0 4 * * 1,3,5"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: video
+  cancel-in-progress: false
+
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: ffmpeg aur packages
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          pip install -r requirements.txt
+
+      - name: Video banao
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          VIDEO_WIDTH: "1280"
+          VIDEO_HEIGHT: "720"
+          INPUT_TOPIC: ${{ github.event.inputs.topic }}
+        run: |
+          if [ -n "$INPUT_TOPIC" ]; then
+            python main.py make "$INPUT_TOPIC"
+          else
+            python main.py next
+          fi
+
+      - name: Tafseel tayyar karo
+        run: |
+          python - <<'EOF'
+          import glob, json, os
+          d = max(glob.glob("output/*/"), key=os.path.getmtime)
+          m = json.load(open(d + "meta.json", encoding="utf-8"))
+          lines = ["# " + m["title"], "", m["description"], "", "**Tags:** " + ", ".join(m.get("tags", [])), "",
+                   "## Upload se pehle khud jodo"]
+          lines += ["- " + t for t in m.get("creator_todo", [])]
+          open("body.md", "w", encoding="utf-8").write("\n".join(lines))
+          open(os.environ["GITHUB_ENV"], "a").write("VIDEO_DIR=" + d + "\n")
+          EOF
+
+      - name: Draft release (sirf tumhe nazar aati hai)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: video-${{ github.run_number }}
+          name: Video ${{ github.run_number }}
+          body_path: body.md
+          draft: true
+          files: |
+            ${{ env.VIDEO_DIR }}final.mp4
+            ${{ env.VIDEO_DIR }}thumbnail.jpg
+
+      - name: Topics ki halat save karo
+        run: |
+          git config user.name "video-bot"
+          git config user.email "video-bot@users.noreply.github.com"
+          git add topics.json
+          git diff --cached --quiet || (git commit -m "topics update" && git push)
